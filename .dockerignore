@@ -1,0 +1,6 @@
+.git
+.github
+.gradle
+.kotlin
+build
+*.md
