@@ -30,6 +30,208 @@ This repo is the **public** half of the demo. The workflow in `.github/workflows
 
 The exercise is to connect the two with the OSS dispatcher, so that the image built here is deployed by a workflow in the internal repo.
 
+The exercise is divided into tasks that you can complete in order.
+
+## Tasks
+
+Below is a checklist of tasks to complete the demo. Please execute them in order, and keep a note of what is weird, hard, or confusing. We will use that feedback to improve the OSS dispatcher.
+
+Feel free to ask questions during the exercise, but try to solve them yourself first. The goal is to see how new users experience the OSS dispatcher.
+
+### Task 0: Get to know the application
+
+This repo contains a very simple Kotlin application. It has no dependencies, and it runs on the JDK's built-in HTTP server.
+You do not need to run the application locally, but navigate the files to get a feel for the contents of the repo.
+
+Checklist:
+
+- [ ] Check the workflow in `.github/workflows/pr.yml`. It runs tests and builds the image as an artifact. You will not change it.
+- [ ] Ensure the workflow checks pass on this repo: https://github.com/entur/oss-demo-app/actions
+- [ ] Verify that the image artifact is created: open a previous run in the Actions tab and find `oss-demo-app` under **Artifacts** on the run's summary page.
+
+The rest of the tasks are divided into `public` and `internal` tasks. The public tasks are done in this repo, and the internal tasks are done in the internal repo, `entur/oss-demo-app-internal`.
+
+### Task 1: (public) Add the deployment workflow
+
+The deployment workflow runs when a PR is merged to `main`. The internal repo receives the dispatch and deploys the image to a GKE cluster.
+The public repo does not have any GCP credentials, so that part is handed off to the internal repo through the **OSS Dispatcher**.
+
+The dispatcher is a Cloud Run service. It receives the dispatch request with an OIDC token from the public repo and verifies the caller. It then reads the allowlist in the internal repo (through a GitHub App) and checks that this repo and workflow are allowed to dispatch. If the request is valid, it sends a `repository_dispatch` event to the internal repo.
+
+This task adds a new workflow in this repo. `pr.yml` stays as it is.
+
+Checklist:
+
+- [ ] Create a new branch from main, e.g. `add-deploy-workflow`
+- [ ] Add a new workflow `.github/workflows/cd.yml`. The image has to be built in the same run that dispatches, because the internal repo downloads the artifact from that run, so the workflow builds it again:
+  ```yaml
+  name: CD
+
+  on:
+    push:
+      branches: [main]
+
+  jobs:
+    docker-build:
+      uses: entur/gha-docker/.github/workflows/build.yml@v1
+      with:
+        image_name: oss-demo-app
+        authenticate: false # this repo has no GCP credentials
+
+    trigger-downstream-cd:
+      needs: [docker-build]
+      permissions:
+        id-token: write # Required to mint an OIDC token for the dispatcher
+      uses: entur/gha-workflow-dispatch/.github/workflows/dispatch.yml@f9c34ffe71ac333ff70409e7be41bf7fe94fdaa6 # v1.0.0
+      with:
+        workflow_type: build # Must match the allowlist key and the repository_dispatch type in the internal repo
+        target_repository: entur/oss-demo-app-internal # The internal repo that receives the dispatch
+  ```
+  The dispatch job takes two required inputs, `workflow_type` (which kind of event to send, here `build`) and `target_repository` (the internal repo that receives it), and one optional input, `payload`, which you can leave out when the internal repo already knows which image to fetch.
+
+Do not merge the branch yet, as the internal repo is not ready to receive the dispatch. You will do that after the next task.
+
+### Task 2: (internal) Add the allowlist and the receiving workflow
+
+The internal repo needs two things:
+1. The allowlist that says which public repo and workflow may dispatch to the internal repo.
+2. A workflow that receives the dispatch. It can be any workflow you want to trigger downstream. Here it fetches the image from the public run, pushes it, and deploys it to a GKE cluster.
+
+Both files are read from the **default branch** only, so they must be merged to `main` before a dispatch works. A new allowlist can take a few minutes to be visible to the dispatcher. If the first dispatch fails with `allowlist_not_found`, re-run the failed job once.
+
+The allowlist structure:
+
+```yaml
+version: 1
+workflow_type:
+  # The key is sent as the repository_dispatch event type, so it must match
+  # `repository_dispatch: types:` in the receiving workflow
+  # and `workflow_type:` in the calling job of the public repo's cd.yml.
+  build:
+    sources:
+      - repository: entur/oss-demo-app # The public repo that is allowed to dispatch
+        workflow: .github/workflows/cd.yml # The calling workflow in the public repo
+        events: [push] # Workflow events that can trigger the dispatch
+        refs: [refs/heads/main] # Branches that can trigger the dispatch
+```
+
+Checklist:
+
+- [ ] Create a new branch from main in `entur/oss-demo-app-internal`, e.g. `add-receiving-workflow`
+- [ ] Add the allowlist as `.github/dispatch_allowlist.yaml`, as shown above
+- [ ] Add a workflow `.github/workflows/cd.yml` that runs on `repository_dispatch` with the same type as `workflow_type`:
+  ```yaml
+  name: CD
+
+  on:
+    repository_dispatch:
+      types: [build] # Must match workflow_type in the public repo's cd.yml
+
+  jobs:
+    fetch-image:
+      runs-on: ubuntu-24.04
+      env:
+        REPOSITORY: ${{ github.event.client_payload.repository }}
+        RUN_ID: ${{ github.event.client_payload.run_id }}
+      steps:
+        - uses: actions/download-artifact@v8
+          with:
+            name: oss-demo-app # The image artifact is named after image_name
+            github-token: ${{ secrets.GITHUB_TOKEN }}
+            repository: ${{ env.REPOSITORY }}
+            run-id: ${{ env.RUN_ID }}
+            path: /tmp
+        - uses: actions/upload-artifact@v7
+          with:
+            name: oss-demo-app
+            path: /tmp/oss-demo-app.tar
+            retention-days: 4
+
+    helm-lint:
+      uses: entur/gha-helm/.github/workflows/lint.yml@v1
+      with:
+        chart: helm/oss-demo-app
+        environment: dev
+        values: values-kub-ent-dev.yaml
+
+    docker-push:
+      needs: [fetch-image]
+      uses: entur/gha-docker/.github/workflows/push.yml@v1
+      with:
+        image_name: oss-demo-app
+      secrets: inherit
+
+    helm-deploy:
+      needs: [helm-lint, docker-push]
+      uses: entur/gha-helm/.github/workflows/deploy.yml@v1
+      concurrency:
+        group: cd-deploy-dev
+        cancel-in-progress: false
+      with:
+        environment: dev
+        chart: helm/oss-demo-app
+        release_name: oss-demo-app
+        namespace: oss-demo-app
+        image: ${{ needs.docker-push.outputs.image_name }}:${{ needs.docker-push.outputs.image_tag }}
+      secrets: inherit
+  ```
+
+- [ ] Open a PR and merge it to `main` after the checks are green. The workflow only runs on a dispatch, so it will not show up in the PR checks
+
+### Task 3: (public) Merge and watch it deploy
+
+- [ ] Merge the public branch from Task 1 to `main`
+- [ ] Follow the `CD` run in this repo: `docker-build`, then `trigger-downstream-cd`
+- [ ] Follow the `CD` run in `entur/oss-demo-app-internal`: `fetch-image`, `docker-push`, `helm-deploy`
+- [ ] Verify the app is running and healthy in the `oss-demo-app` namespace in the dev cluster
+
+If you now have an app running in the dev cluster, congratulations! You have successfully connected a public repo to an internal repo through the OSS dispatcher, and deployed an image built in the public repo to a GKE cluster.
+
+If not, attempt to debug the problem. Let us know if you are stuck or need help.
+
+### Task 4: (Optional) Deploy on a pull request
+
+Tasks 1-3 are the main exercise. Tasks 4 and 5 test your understanding of the flow. Note down what makes sense or what is confusing.
+
+**Goal:** a pull request in the public repo deploys its image to `dev`, in addition to a merge to `main`.
+
+Checklist:
+
+- [ ] Create a branch in each repo. Change the public `cd.yml` and the internal allowlist so that a pull request dispatches
+- [ ] Merge the internal change first, then open a pull request in the public repo
+- [ ] Check that the `CD` run in the internal repo starts for the pull request, and that the app is deployed
+- [ ] Which `ref` and `event` does the internal run see? Where do they come from?
+
+<details>
+<summary>Hints</summary>
+
+- Start with the dispatch request being rejected. What does the OIDC token say about the event and the ref on a pull request? See GitHub's documentation for `GITHUB_REF` on the `pull_request` event.
+- `refs` applies to a whole allowlist entry. Can you keep `main` locked down for pushes while giving pull requests their own rules? An allowlist can have more than one entry per workflow type.
+- The relay sets `repository`, `ref` and `run_id` from the OIDC token. They are in `github.event.client_payload` in the receiving workflow.
+
+</details>
+
+Merge the allowlist change before the public change, otherwise the first dispatch is rejected.
+
+### Task 5: (Optional) Send a custom payload
+
+**Goal:** show who deployed, and a short note on why, on the summary page of the internal `CD` run.
+
+The dispatch job has an optional `payload` input. It must be a JSON object, and it arrives in the internal workflow as `github.event.client_payload.custom_payload`. The relay does not change it, so it is input from the sender and should be treated as untrusted. Values that the relay sets itself from the OIDC token (`repository`, `ref`, `run_id`) are not part of it.
+
+Checklist:
+
+- [ ] Send a payload from the public repo with the two values
+- [ ] Read them in the internal repo and write them to the run's summary page (`$GITHUB_STEP_SUMMARY`)
+- [ ] Which values in your summary come from the payload, and which are set by the dispatcher? Which can you trust?
+
+### Deployment flow
+
+1. A merge to `main` runs `cd.yml` in this repo, which builds the image as an artifact.
+2. The `trigger-downstream-cd` job asks the OSS Dispatcher to send a `build` event to `entur/oss-demo-app-internal`, with an OIDC token that proves which repo and workflow is calling.
+3. The dispatcher checks the request against `.github/dispatch_allowlist.yaml` on the internal repo's default branch, then sends a `repository_dispatch` event.
+4. The internal `cd.yml` downloads the image artifact from the public run, pushes it to the container registry (GCR) and deploys it with Helm.
+
 ## Licence
 
 EUPL v1.2, see [LICENCE.md](LICENCE.md).
