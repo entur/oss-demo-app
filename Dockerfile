@@ -1,12 +1,11 @@
-FROM eclipse-temurin:21-jdk AS build
+FROM eclipse-temurin:25-jdk AS build
 WORKDIR /app
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle gradle
 COPY src src
 RUN ./gradlew --no-daemon installDist
 
-FROM eclipse-temurin:21-jre
-COPY --from=build /app/build/install/oss-demo-app /opt/app
-USER 10001
+FROM gcr.io/distroless/java25-debian13:nonroot
+COPY --from=build /app/build/install/oss-demo-app/lib /app/lib
 EXPOSE 8080
-ENTRYPOINT ["/opt/app/bin/oss-demo-app"]
+ENTRYPOINT ["/usr/bin/java", "-cp", "/app/lib/*", "demo.MainKt"]
