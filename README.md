@@ -63,7 +63,7 @@ This task adds a new workflow in this repo. `pr.yml` stays as it is.
 Checklist:
 
 - [ ] Create a new branch from main, e.g. `add-deploy-workflow`
-- [ ] Add a new workflow file `.github/workflows/cd.yml`. It should:
+- [ ] Add a new workflow file `.github/workflows/cd.yaml`. It should:
   - run when something is pushed to `main`
   - build the image, the same way `pr.yml` does (same reusable workflow, same `image_name`, no GCP authentication). The image has to be built in the run that dispatches, because the internal repo downloads the artifact from that run, so it is built again here
   - have a second job that runs after the build and calls the shared dispatcher workflow `entur/gha-workflow-dispatch/.github/workflows/dispatch.yml`, pinned to the commit of release `v1.0.0` (`f9c34ffe71ac333ff70409e7be41bf7fe94fdaa6`)
@@ -73,7 +73,7 @@ Checklist:
 The dispatch job takes two required inputs, `workflow_type` (which kind of event to send) and `target_repository` (the internal repo that receives it), and one optional input, `payload`, which you can leave out when the internal repo already knows which image to fetch. The `workflow_type` is sent as the `repository_dispatch` event type, so remember the value for the next task.
 
 <details>
-<summary>Solution: <code>.github/workflows/cd.yml</code></summary>
+<summary>Solution: <code>.github/workflows/cd.yaml</code></summary>
 
 ```yaml
 name: CD
@@ -114,7 +114,7 @@ Both files are read from the **default branch** only, so they must be merged to 
 The allowlist is a YAML file with this structure:
 
 - `version`: set to `1`
-- `workflow_type`: a map with one key per workflow type. The key is sent as the `repository_dispatch` event type, so it must match both `workflow_type` in the public repo's `cd.yml` and `repository_dispatch: types:` in the receiving workflow
+- `workflow_type`: a map with one key per workflow type. The key is sent as the `repository_dispatch` event type, so it must match both `workflow_type` in the public repo's `cd.yaml` and `repository_dispatch: types:` in the receiving workflow
 - `sources` under each type: a list of entries, each with
   - `repository`: the public repo that is allowed to dispatch
   - `workflow`: the calling workflow file in the public repo
@@ -123,7 +123,7 @@ The allowlist is a YAML file with this structure:
 Checklist:
 
 - [ ] Create a new branch from main in `entur/oss-demo-app-internal`, e.g. `add-receiving-workflow`
-- [ ] Add `.github/dispatch_allowlist.yaml` that lets `entur/oss-demo-app` dispatch the type you chose in Task 1, from `.github/workflows/cd.yml`, on a `push` to `main`
+- [ ] Add `.github/dispatch_allowlist.yaml` that lets `entur/oss-demo-app` dispatch the type you chose in Task 1, from `.github/workflows/cd.yaml`, on a `push` to `main`
 
 <details>
 <summary>Solution: <code>.github/dispatch_allowlist.yaml</code></summary>
@@ -134,13 +134,13 @@ workflow_type:
   deploy:
     sources:
       - repository: entur/oss-demo-app
-        workflow: .github/workflows/cd.yml
+        workflow: .github/workflows/cd.yaml
         events: [push]
 ```
 
 </details>
 
-- [ ] Add a workflow `.github/workflows/cd.yml` that runs on `repository_dispatch` with the same type. It should have these jobs:
+- [ ] Add a workflow `.github/workflows/cd.yaml` that runs on `repository_dispatch` with the same type. It should have these jobs:
   - **fetch the image:** download the artifact `oss-demo-app` from the public run, then upload it again in this run, so the push job can find it. The public repo and run id are in `github.event.client_payload` (set by the dispatcher). The download needs the `GITHUB_TOKEN`
   - **lint the Helm chart** `helm/oss-demo-app` for `dev`, with the values file `values-kub-ent-dev.yaml`
   - **push the image** with the shared `entur/gha-docker` `push.yml@v1`, image name `oss-demo-app`, after the image is fetched
@@ -149,14 +149,14 @@ workflow_type:
   The push and deploy jobs need the repository's secrets, so pass them on with `secrets: inherit`. Look at the inputs of each reusable workflow in its own repository if you are unsure what to set.
 
 <details>
-<summary>Solution: <code>.github/workflows/cd.yml</code></summary>
+<summary>Solution: <code>.github/workflows/cd.yaml</code></summary>
 
 ```yaml
 name: CD
 
 on:
   repository_dispatch:
-    types: [build] # Must match workflow_type in the public repo's cd.yml
+    types: [deploy] # Must match workflow_type in the public repo's cd.yaml
 
 jobs:
   fetch-image:
@@ -230,7 +230,7 @@ Tasks 1-3 are the main exercise. Tasks 4 and 5 test your understanding of the fl
 
 Checklist:
 
-- [ ] Create a branch in each repo. Change the public `cd.yml` and the internal allowlist so that a pull request dispatches
+- [ ] Create a branch in each repo. Change the public `cd.yaml` and the internal allowlist so that a pull request dispatches
 - [ ] Merge the internal change first, then open a pull request in the public repo
 - [ ] Check that the `CD` run in the internal repo starts for the pull request, and that the app is deployed
 - [ ] Which `ref` and `event` does the internal run see? Where do they come from?
@@ -260,10 +260,10 @@ Checklist:
 
 ### Deployment flow
 
-1. A merge to `main` runs `cd.yml` in this repo, which builds the image as an artifact.
-2. The `trigger-downstream-cd` job asks the OSS Dispatcher to send a `build` event to `entur/oss-demo-app-internal`, with an OIDC token that proves which repo and workflow is calling.
+1. A merge to `main` runs `cd.yaml` in this repo, which builds the image as an artifact.
+2. The `trigger-downstream-cd` job asks the OSS Dispatcher to send a `deploy` event to `entur/oss-demo-app-internal`, with an OIDC token that proves which repo and workflow is calling.
 3. The dispatcher checks the request against `.github/dispatch_allowlist.yaml` on the internal repo's default branch, then sends a `repository_dispatch` event.
-4. The internal `cd.yml` downloads the image artifact from the public run, pushes it to the container registry (GCR) and deploys it with Helm.
+4. The internal `cd.yaml` downloads the image artifact from the public run, pushes it to the container registry (GCR) and deploys it with Helm.
 
 ## Licence
 
