@@ -68,7 +68,7 @@ Checklist:
   - build the image, the same way `pr.yml` does (same reusable workflow, same `image_name`, no GCP authentication). The image has to be built in the run that dispatches, because the internal repo downloads the artifact from that run, so it is built again here
   - have a second job that runs after the build and calls the shared dispatcher workflow `entur/gha-workflow-dispatch/.github/workflows/dispatch.yml`, pinned to the commit of release `v1.0.0` (`f9c34ffe71ac333ff70409e7be41bf7fe94fdaa6`)
   - give that job permission to mint an OIDC token (`id-token: write`), which is how the dispatcher verifies who is calling
-  - send `workflow_type: build` and `target_repository: entur/oss-demo-app-internal`
+  - send `workflow_type: deploy` and `target_repository: entur/oss-demo-app-internal`
 
 The dispatch job takes two required inputs, `workflow_type` (which kind of event to send) and `target_repository` (the internal repo that receives it), and one optional input, `payload`, which you can leave out when the internal repo already knows which image to fetch. The `workflow_type` is sent as the `repository_dispatch` event type, so remember the value for the next task.
 
@@ -95,7 +95,7 @@ jobs:
       id-token: write # Required to mint an OIDC token for the dispatcher
     uses: entur/gha-workflow-dispatch/.github/workflows/dispatch.yml@f9c34ffe71ac333ff70409e7be41bf7fe94fdaa6 # v1.0.0
     with:
-      workflow_type: build # Must match the allowlist key and the repository_dispatch type in the internal repo
+      workflow_type: deploy # Must match the allowlist key and the repository_dispatch type in the internal repo
       target_repository: entur/oss-demo-app-internal # The internal repo that receives the dispatch
 ```
 
@@ -131,12 +131,11 @@ Checklist:
 ```yaml
 version: 1
 workflow_type:
-  build:
+  deploy:
     sources:
       - repository: entur/oss-demo-app
         workflow: .github/workflows/cd.yml
         events: [push]
-        refs: [refs/heads/main]
 ```
 
 </details>
